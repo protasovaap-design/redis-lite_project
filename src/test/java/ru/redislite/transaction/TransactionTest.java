@@ -11,7 +11,9 @@ import ru.redislite.storage.Storage;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TransactionTest {
 
@@ -28,6 +30,25 @@ class TransactionTest {
     }
 
     @Test
+    void newTransactionIsNotActive() {
+        assertFalse(transaction.isActive());
+    }
+
+    @Test
+    void beginMakesTransactionActive() {
+        transaction.begin();
+        assertTrue(transaction.isActive());
+    }
+
+    @Test
+    void commandsWaitForCommit() {
+        transaction.begin();
+        transaction.add(parser.parse("SET name Anna"));
+        // до COMMIT значение ещё не записано
+        assertThrows(KeyNotFoundException.class, () -> storage.get("name"));
+    }
+
+    @Test
     void commitAppliesAllCommands() throws KeyNotFoundException {
         transaction.begin();
         transaction.add(parser.parse("SET name Anna"));
@@ -35,6 +56,30 @@ class TransactionTest {
         assertEquals("OK", transaction.commit(storage));
         assertEquals("Anna", storage.get("name"));
         assertEquals("Kazan", storage.get("city"));
+    }
+
+    @Test
+    void commitEndsTransaction() throws KeyNotFoundException {
+        transaction.begin();
+        transaction.commit(storage);
+        assertFalse(transaction.isActive());
+    }
+
+    @Test
+    void commitOfEmptyTransactionIsOk() throws KeyNotFoundException {
+        transaction.begin();
+        assertEquals("OK", transaction.commit(storage));
+    }
+
+    @Test
+    void commitSavesDataToFile() throws KeyNotFoundException {
+        String file = tempDir.resolve("data.json").toString();
+        transaction.begin();
+        transaction.add(parser.parse("SET name Anna"));
+        transaction.commit(storage);
+
+        Storage afterRestart = new Storage(new FileStore(file));
+        assertEquals("Anna", afterRestart.get("name"));
     }
 
     @Test
@@ -48,6 +93,24 @@ class TransactionTest {
     }
 
     @Test
+    void errorKeepsOldValue() throws KeyNotFoundException {
+        storage.set("name", "Anna");
+        transaction.begin();
+        transaction.add(parser.parse("SET name Maria"));
+        transaction.add(parser.parse("DEL city"));
+        assertThrows(KeyNotFoundException.class, () -> transaction.commit(storage));
+        assertEquals("Anna", storage.get("name"));
+    }
+
+    @Test
+    void failedCommitEndsTransaction() {
+        transaction.begin();
+        transaction.add(parser.parse("DEL city"));
+        assertThrows(KeyNotFoundException.class, () -> transaction.commit(storage));
+        assertFalse(transaction.isActive());
+    }
+
+    @Test
     void secondBeginIsError() {
         transaction.begin();
         assertThrows(IllegalStateException.class, transaction::begin);
@@ -56,5 +119,30 @@ class TransactionTest {
     @Test
     void commitWithoutBeginIsError() {
         assertThrows(IllegalStateException.class, () -> transaction.commit(storage));
+    }
+
+    @Test
+    void rollbackCancelsQueuedCommands() throws KeyNotFoundException {
+        transaction.begin();
+        transaction.add(parser.parse("SET name Anna"));
+        transaction.rollback();
+        assertFalse(transaction.isActive());
+
+        transaction.begin();
+        transaction.commit(storage);
+        assertThrows(KeyNotFoundException.class, () -> storage.get("name"));
+    }
+
+    @Test
+    void rollbackWithoutBeginIsError() {
+        assertThrows(IllegalStateException.class, transaction::rollback);
+    }
+
+    @Test
+    void canBeginAgainAfterCommit() throws KeyNotFoundException {
+        transaction.begin();
+        transaction.commit(storage);
+        transaction.begin();
+        assertTrue(transaction.isActive());
     }
 }
